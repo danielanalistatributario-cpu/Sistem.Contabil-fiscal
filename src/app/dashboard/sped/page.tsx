@@ -9,6 +9,7 @@ import { gerarRelatorioNFeExcel } from '@/lib/sped-nfe-excel';
 import { mapearSpedParaItensTributo } from '@/lib/sped-excel-tributos';
 import { mapearFreteContribuicoesParaItensTributo } from '@/lib/sped-frete-contribuicoes';
 import { mapearC175ParaItensTributo } from '@/lib/sped-c175-contribuicoes';
+import { gerarExcelRelatorioCst, gerarPdfRelatorioCst } from '@/lib/sped-relatorio-cst';
 import { gerarExcelTributos, COLUNAS_PLANILHA_TRIBUTOS, COLUNAS_PLANILHA_TRIBUTOS_PADRAO, COLUNAS_PLANILHA_TRIBUTOS_EXTRAS } from '@/lib/analise-fiscal-excel-tributos';
 import { analisarNumeracaoSaida, extrairFaixasNumeracao, COD_MOD_LABELS, STATUS_SF3_LABELS } from '@/lib/sped-numeracao';
 import { lerSituacaoNotasSf3, construirMapaSf3, CSTAT_LABELS, type NotaSf3 } from '@/lib/sf3-situacao-reader';
@@ -80,6 +81,9 @@ export default function SpedPage() {
   const [gerandoRelatorioModelo, setGerandoRelatorioModelo] = useState(false);
   const [erroRelatorioModelo, setErroRelatorioModelo] = useState<string | null>(null);
   const [gerandoExcelTributos, setGerandoExcelTributos] = useState(false);
+  const [gerandoRelatorioCst, setGerandoRelatorioCst] = useState<'excel' | 'pdf' | null>(null);
+  const [erroRelatorioCst, setErroRelatorioCst] = useState<string | null>(null);
+  const [detalheNoPdfCst, setDetalheNoPdfCst] = useState(true);
   const [erroExcelTributos, setErroExcelTributos] = useState<string | null>(null);
   // Colunas escolhidas pro export da Planilha ICMS/PIS/COFINS (layout
   // original por padrão; as "adicionais do SPED" — CNPJ/CPF, Fornecedor etc.
@@ -264,24 +268,72 @@ export default function SpedPage() {
     }
   }
 
+  // Itens da planilha ICMS/PIS/COFINS (e do relatório por CST) a partir do arquivo carregado.
+  async function carregarItensTributos() {
+    if (!file) return null;
+    const texto = await file.text();
+    const rows = buildRelatorioNFeRows(texto);
+    // Fretes (CT-e: D100/D101/D105) do EFD Contribuições também têm crédito
+    // de PIS/COFINS (ex: CST 53) e entram na planilha, depois dos itens.
+    const fretes = mapearFreteContribuicoesParaItensTributo(texto);
+    // NFC-e analítica (C175) sem C170 — também carrega PIS/COFINS (ex: CST 01).
+    const analiticos = mapearC175ParaItensTributo(texto);
+    if (rows.length === 0 && fretes.length === 0 && analiticos.length === 0) return [];
+    return [...mapearSpedParaItensTributo(rows), ...analiticos, ...fretes];
+  }
+
+  async function handleGerarRelatorioCst(tipo: 'excel' | 'pdf') {
+    if (!file || !result) return;
+    setGerandoRelatorioCst(tipo);
+    setErroRelatorioCst(null);
+    try {
+      const itens = await carregarItensTributos();
+      if (!itens || itens.length === 0) {
+        setErroRelatorioCst('Nenhum item de nota fiscal (registros C100/C170, C175 ou D100/D101/D105) foi encontrado no arquivo.');
+        return;
+      }
+      const base = `RELATORIO_POR_CST_${file.name.replace(/\.[^.]+$/, '')}`;
+      if (tipo === 'excel') {
+        baixarBlob(await gerarExcelRelatorioCst(itens), `${base}.xlsx`);
+      } else {
+        const dmy = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
+        const periodo = result.competenciaInicio && result.competenciaFim ? `${dmy(result.competenciaInicio)} a ${dmy(result.competenciaFim)}` : result.competencia || '—';
+        const detalhe = detalheNoPdfCst;
+        await gerarPdfRelatorioCst(
+          itens,
+          {
+            empresa: { nome: result.nomeEmpresa || '—', cnpj: result.cnpjEmpresa || '', ie: '', uf: '' },
+            periodo,
+            titulo: 'Relatório por CST — PIS/COFINS',
+            fonte: result.tipoSped === 'contribuicoes' ? 'SPED Contribuições (EFD PIS/COFINS)' : 'SPED Fiscal (EFD ICMS/IPI)',
+          },
+          base,
+          detalhe
+        );
+      }
+      fetch('/api/sped/excel-tributos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: `Relatório por CST (${tipo === 'excel' ? 'Excel' : 'PDF'}) — ${file.name}`, totalLinhas: itens.length }),
+      }).catch(() => {});
+    } catch {
+      setErroRelatorioCst('Falha ao gerar o relatório por CST.');
+    } finally {
+      setGerandoRelatorioCst(null);
+    }
+  }
+
   async function handleGerarExcelTributos() {
     if (!file) return;
     setGerandoExcelTributos(true);
     setErroExcelTributos(null);
 
     try {
-      const texto = await file.text();
-      const rows = buildRelatorioNFeRows(texto);
-      // Fretes (CT-e: D100/D101/D105) do EFD Contribuições também têm crédito
-      // de PIS/COFINS (ex: CST 53) e entram na planilha, depois dos itens.
-      const fretes = mapearFreteContribuicoesParaItensTributo(texto);
-      // NFC-e analítica (C175) sem C170 — também carrega PIS/COFINS (ex: CST 01).
-      const analiticos = mapearC175ParaItensTributo(texto);
-      if (rows.length === 0 && fretes.length === 0 && analiticos.length === 0) {
+      const itens = await carregarItensTributos();
+      if (!itens || itens.length === 0) {
         setErroExcelTributos('Nenhum item de nota fiscal (registros C100/C170, C175 ou D100/D101/D105) foi encontrado no arquivo.');
         return;
       }
-      const itens = [...mapearSpedParaItensTributo(rows), ...analiticos, ...fretes];
       const buffer = await gerarExcelTributos(itens, 'ICMS-PIS-COFINS', colunasTributos);
       baixarBlob(buffer, `ICMS_PIS_COFINS_SPED_${file.name.replace(/\.[^.]+$/, '')}.xlsx`);
 
@@ -1387,6 +1439,44 @@ export default function SpedPage() {
               )}
             </div>
             {erroExcelTributos && <p className="text-sm text-red-600 mt-3">{erroExcelTributos}</p>}
+          </div>
+
+          <div className="card-surface p-5 border border-accent/30">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-brand">Relatório por CST (PIS/COFINS)</h2>
+                <p className="text-xs text-gray-500 mt-1 max-w-xl">
+                  Excel no layout do seu modelo: uma aba com todas as linhas (18 colunas, filtro e total) e uma aba para cada CST encontrado no arquivo,
+                  mais o resumo por CST. O PDF traz o resumo por CST e, se marcado, o detalhamento linha a linha de cada CST. Tudo lido direto do SPED, sem estimativa.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => handleGerarRelatorioCst('excel')}
+                  disabled={!!gerandoRelatorioCst}
+                  className="bg-accent text-white rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 whitespace-nowrap"
+                >
+                  {gerandoRelatorioCst === 'excel' ? 'Gerando...' : 'Relatório por CST — Excel'}
+                </button>
+                <button
+                  onClick={() => handleGerarRelatorioCst('pdf')}
+                  disabled={!!gerandoRelatorioCst}
+                  className="border border-accent text-accent rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 whitespace-nowrap"
+                >
+                  {gerandoRelatorioCst === 'pdf' ? 'Gerando...' : 'Relatório por CST — PDF'}
+                </button>
+              </div>
+            </div>
+            <label className="mt-3 flex items-center gap-2 text-xs text-gray-600 cursor-pointer w-fit">
+              <input
+                type="checkbox"
+                checked={detalheNoPdfCst}
+                onChange={(e) => setDetalheNoPdfCst(e.target.checked)}
+                className="accent-[#00753A]"
+              />
+              Incluir no PDF o detalhamento linha a linha de cada CST (pode passar de 100 páginas em arquivos grandes; sem marcar, o PDF traz só o resumo)
+            </label>
+            {erroRelatorioCst && <p className="text-sm text-red-600 mt-3">{erroRelatorioCst}</p>}
           </div>
 
           <div className="card-surface p-5">

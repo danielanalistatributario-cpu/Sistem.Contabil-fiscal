@@ -166,8 +166,27 @@ export const COLUNAS_PLANILHA_TRIBUTOS_EXTRAS: string[] = COLUNAS_MESTRE.filter(
 // upload da Vercel — ver [[analise-apuracao-fiscal-modulo]]). Confirmado no
 // navegador: workbook.xlsx.writeBuffer() já devolve um Uint8Array nesse
 // ambiente. NextResponse e Blob aceitam Uint8Array direto, sem conversão.
+// Colunas do relatório por CST (layout do modelo "RELATÓRIO POR CST", 18 colunas) — fixas, na ordem da lista mestra.
+export const COLUNAS_RELATORIO_CST: string[] = [
+  'Nota Fiscal', 'Emissão', 'CNPJ/CPF', 'Fornecedor/Cliente', 'Chave NF-e', 'Código do Produto', 'Descrição do Produto', 'N.C.M.',
+  'CST PIS', 'Alíquota PIS', 'CST COFINS', 'Alíquota COFINS', 'Total', 'Valor do ICMS', 'Base de PIS', 'Base de COFINS', 'Valor do PIS', 'Valor da COFINS',
+];
+
+// Colunas de valor que ganham a linha de total (SUBTOTAL, que acompanha o filtro) quando a aba pede totais.
+const COLUNAS_SOMAVEIS = ['Total', 'Base de ICMS', 'Valor do ICMS', 'Base de PIS', 'Base de COFINS', 'Valor do PIS', 'Valor da COFINS'];
+
+export type OpcoesAbaTributos = { totais?: boolean };
+
 export async function gerarExcelTributos(itens: ItemTributo[], tituloAba: string, colunasSelecionadas?: string[]): Promise<Uint8Array> {
   const workbook = new ExcelJS.Workbook();
+  adicionarAbaTributos(workbook, tituloAba, itens, colunasSelecionadas);
+  const buffer = await workbook.xlsx.writeBuffer();
+  return new Uint8Array(buffer);
+}
+
+// Monta uma aba da planilha ICMS/PIS/COFINS dentro de um workbook (usada pela planilha simples e pelo
+// relatório por CST, que tem uma aba por CST). `opcoes.totais` = linha de total no rodapé.
+export function adicionarAbaTributos(workbook: ExcelJS.Workbook, tituloAba: string, itens: ItemTributo[], colunasSelecionadas?: string[], opcoes: OpcoesAbaTributos = {}): void {
   const sheet = workbook.addWorksheet(tituloAba.slice(0, 31));
 
   const temOperacao = itens.some((i) => (i.operacao || '').trim());
@@ -231,6 +250,24 @@ export async function gerarExcelTributos(itens: ItemTributo[], tituloAba: string
   }
   sheet.views = [{ state: 'frozen', ySplit: linhaCabecalho }];
 
-  const buffer = await workbook.xlsx.writeBuffer();
-  return new Uint8Array(buffer);
+  if (opcoes.totais && itens.length > 0) {
+    const primeira = linhaCabecalho + 1;
+    const ultima = linhaCabecalho + itens.length;
+    const linhaTotal = sheet.getRow(ultima + 1);
+    const rotulo = linhaTotal.getCell(1);
+    rotulo.value = 'TOTAL';
+    rotulo.font = { bold: true };
+    colunas.forEach((c, i) => {
+      if (!COLUNAS_SOMAVEIS.includes(c.header)) return;
+      const letra = sheet.getColumn(i + 1).letter;
+      const soma = itens.reduce((s, it) => {
+        const v = c.valor(it, resolverProduto(it));
+        return typeof v === 'number' ? s + v : s;
+      }, 0);
+      const cell = linhaTotal.getCell(i + 1);
+      cell.value = { formula: `SUBTOTAL(9,${letra}${primeira}:${letra}${ultima})`, result: Math.round(soma * 100) / 100 };
+      cell.numFmt = c.numFmt || NUM_VALOR;
+      cell.font = { bold: true };
+    });
+  }
 }

@@ -13,6 +13,8 @@ export type MetaRelatorio = {
   empresa: { nome: string; cnpj: string; ie: string; uf: string };
   periodo: string; // "Janeiro/2016" ou "Exercício 2016 (12 meses)"
   titulo: string;
+  // origem dos dados no rodapé do PDF (padrão: SPED Fiscal)
+  fonte?: string;
 };
 
 function baixar(dados: BlobPart, nome: string, tipo: string) {
@@ -279,11 +281,11 @@ export async function excelCompleto(args: { resumos: ResumoMensal[]; consolidado
 // ---------------------------------------------------------------------
 
 type ColPdf = { t: string; w: number; a?: 'l' | 'r' | 'c' };
-type TabelaPdf = { titulo?: string; colunas: ColPdf[]; linhas: string[][]; totais?: string[]; fonte?: number };
+export type TabelaPdf = { titulo?: string; colunas: ColPdf[]; linhas: string[][]; totais?: string[]; fonte?: number };
 
 export async function gerarPdf(meta: MetaRelatorio, tabelas: TabelaPdf[], nomeBase: string, observacoes: string[] = []) {
   const { jsPDF } = await import('jspdf');
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
   const LARG = 297, ALT = 210, MX = 8, TOPO = 24, RODAPE = 10;
   const util = LARG - MX * 2;
   let y = TOPO;
@@ -296,7 +298,11 @@ export async function gerarPdf(meta: MetaRelatorio, tabelas: TabelaPdf[], nomeBa
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(60);
-    doc.text(`${meta.empresa.nome} — CNPJ ${fmtCnpj(meta.empresa.cnpj)} — Inscrição Estadual ${meta.empresa.ie} — UF ${meta.empresa.uf}`, MX, 14);
+    doc.text(
+      [meta.empresa.nome, `CNPJ ${fmtCnpj(meta.empresa.cnpj)}`, meta.empresa.ie ? `Inscrição Estadual ${meta.empresa.ie}` : '', meta.empresa.uf ? `UF ${meta.empresa.uf}` : ''].filter(Boolean).join(' — '),
+      MX,
+      14
+    );
     doc.text(`Período: ${meta.periodo}`, MX, 18);
     doc.setDrawColor(0, 117, 58);
     doc.setLineWidth(0.4);
@@ -414,7 +420,7 @@ export async function gerarPdf(meta: MetaRelatorio, tabelas: TabelaPdf[], nomeBa
     doc.setPage(p);
     doc.setFontSize(7);
     doc.setTextColor(110);
-    doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')} — Portal Fiscal e Contábil — dados do SPED Fiscal (EFD ICMS/IPI)`, MX, ALT - 4);
+    doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')} — Portal Fiscal e Contábil — dados do ${meta.fonte ?? 'SPED Fiscal (EFD ICMS/IPI)'}`, MX, ALT - 4);
     doc.text(`Página ${p} de ${paginas}`, LARG - MX, ALT - 4, { align: 'right' });
   }
   doc.save(`${nomeSeguro(nomeBase)}.pdf`);
