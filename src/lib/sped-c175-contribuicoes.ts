@@ -31,6 +31,9 @@ function parseDataSped(v: string | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+// descrição das linhas que vêm só do registro analítico (sem produto) — usada para detalhá-las depois
+export const DESCRICAO_C175 = 'Registro analítico do documento (C175)';
+
 export function mapearC175ParaItensTributo(spedText: string): ItemTributo[] {
   if (detectarTipoSped(spedText) !== 'contribuicoes') return [];
 
@@ -51,7 +54,7 @@ export function mapearC175ParaItensTributo(spedText: string): ItemTributo[] {
       itens.push({
         numeroNf: c[7] || null,
         codigoProduto: null,
-        descricaoProduto: 'Registro analítico do documento (C175)',
+        descricaoProduto: DESCRICAO_C175,
         ncm: null,
         operacao,
         extras: {

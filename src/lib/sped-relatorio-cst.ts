@@ -12,6 +12,7 @@ import ExcelJS from 'exceljs';
 import { adicionarAbaTributos, COLUNAS_RELATORIO_CST, type ItemTributo } from './analise-fiscal-excel-tributos';
 import { gerarPdf, type MetaRelatorio, type TabelaPdf } from './efd-icms/exportar';
 import { brl, fmtCnpj } from './efd-icms/rotulos';
+import type { ConferenciaNfce } from './sped-detalhar-nfce';
 
 // Tabela 4.3.3 do SPED (Código de Situação Tributária – PIS/COFINS)
 export const DESCRICAO_CST: Record<string, string> = {
@@ -178,7 +179,36 @@ export function resumirPorCst(itens: ItemTributo[]): ResumoRelatorioCst {
 // Excel
 // ---------------------------------------------------------------------
 
-export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[], identificacao?: string): Promise<Uint8Array> {
+// frase que resume o detalhamento das NFC-e pelo relatório de saída
+export const textoConferencia = (c: ConferenciaNfce): string =>
+  `NFC-e escrituradas só no C175: ${c.notas.toLocaleString('pt-BR')} · detalhadas por produto pelo relatório de saída: ${c.detalhadas.toLocaleString('pt-BR')} (${c.linhasProduto.toLocaleString('pt-BR')} linhas; ${c.ajustadas.toLocaleString('pt-BR')} com ajuste de centavos no maior item) · mantidas como registro analítico: ${c.naoDetalhadas.length.toLocaleString('pt-BR')}.`;
+
+// aba com as notas que não fecharam com o relatório de saída
+function abaConferencia(wb: ExcelJS.Workbook, c: ConferenciaNfce) {
+  const ws = wb.addWorksheet('Conferência NFC-e');
+  ws.columns = [{ width: 20 }, { width: 14 }, { width: 48 }, { width: 46 }, { width: 14 }, { width: 55 }, { width: 55 }];
+  ws.getRow(1).getCell(1).value = textoConferencia(c);
+  ws.getRow(1).getCell(1).font = { bold: true, color: { argb: 'FF00753A' } };
+  const cab = ['CNPJ do Estabelecimento', 'Nota Fiscal', 'Chave NF-e', 'Motivo', 'Valor no SPED', 'SPED (CFOP e CST de PIS)', 'Relatório de saída (CFOP e CST de PIS)'];
+  cab.forEach((t, i) => {
+    const cel = ws.getRow(3).getCell(i + 1);
+    cel.value = t;
+    cel.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cel.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00753A' } };
+  });
+  c.naoDetalhadas.forEach((n, idx) => {
+    const r = ws.getRow(4 + idx);
+    [n.cnpjEstabelecimento, n.numero, n.chave, n.motivo, n.valor, n.sped, n.relatorio].forEach((v, i) => {
+      r.getCell(i + 1).value = v;
+    });
+    r.getCell(5).numFmt = '#,##0.00';
+  });
+  if (c.naoDetalhadas.length > 0) ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3 + c.naoDetalhadas.length, column: cab.length } };
+  else ws.getRow(4).getCell(1).value = 'Todas as NFC-e analíticas fecharam com o relatório de saída.';
+  ws.views = [{ state: 'frozen', ySplit: 3 }];
+}
+
+export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[], identificacao?: string, conferencia?: ConferenciaNfce): Promise<Uint8Array> {
   const itens = normalizarItens(itensOriginais);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Portal Fiscal e Contábil';
@@ -232,6 +262,10 @@ export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[], iden
   if (identificacao) aviso(`Empresa: ${identificacao}`);
   aviso('As abas "CST nn" agrupam as linhas pelo CST do PIS. "Notas" conta documentos distintos (chave da NF-e, ou número + CNPJ/CPF).');
   if (resumo.cstDivergente > 0) aviso(`Atenção: ${resumo.cstDivergente} linha(s) têm CST COFINS diferente do CST PIS; elas estão no grupo do CST PIS.`);
+  if (conferencia) {
+    aviso(textoConferencia(conferencia));
+    abaConferencia(wb, conferencia);
+  }
 
   const buffer = await wb.xlsx.writeBuffer();
   return new Uint8Array(buffer);
@@ -304,7 +338,7 @@ function tabelaDetalhe(g: ResumoCst, lista: ItemTributo[], prefixo = ''): Tabela
   };
 }
 
-export async function gerarPdfRelatorioCst(itensOriginais: ItemTributo[], meta: MetaRelatorio, nomeBase: string, incluirDetalhe: boolean) {
+export async function gerarPdfRelatorioCst(itensOriginais: ItemTributo[], meta: MetaRelatorio, nomeBase: string, incluirDetalhe: boolean, conferencia?: ConferenciaNfce) {
   const itens = normalizarItens(itensOriginais);
   const resumo = resumirPorCst(itens);
   const tabelas: TabelaPdf[] = [tabelaResumoCst('Resumo por CST (PIS/COFINS)', resumo)];
@@ -318,6 +352,7 @@ export async function gerarPdfRelatorioCst(itensOriginais: ItemTributo[], meta: 
   ];
   if (resumo.cstDivergente > 0) obs.push(`Atenção: ${resumo.cstDivergente} linha(s) têm CST COFINS diferente do CST PIS; elas aparecem no grupo do CST PIS.`);
   if (!incluirDetalhe) obs.push('Este PDF traz só o resumo por CST; o detalhamento linha a linha está no Excel (uma aba por CST).');
+  if (conferencia) obs.push(textoConferencia(conferencia));
   await gerarPdf(meta, tabelas, nomeBase, obs);
 }
 
@@ -338,7 +373,7 @@ function prepararEmpresas(grupos: GrupoEmpresa[]): EmpresaComResumo[] {
 
 const nomeAbaCst = (empresa: string, cst: string) => `${empresa} ${cst ? `CST ${cst}` : SEM_CST}`.slice(0, 31);
 
-export async function gerarExcelRelatorioCstEmpresas(grupos: GrupoEmpresa[]): Promise<Uint8Array> {
+export async function gerarExcelRelatorioCstEmpresas(grupos: GrupoEmpresa[], conferencia?: ConferenciaNfce): Promise<Uint8Array> {
   const empresas = prepararEmpresas(grupos);
   const todos = empresas.flatMap((e) => e.itens);
   const nomeDoItem = new Map<ItemTributo, string>();
@@ -420,13 +455,17 @@ export async function gerarExcelRelatorioCstEmpresas(grupos: GrupoEmpresa[]): Pr
   };
   aviso('Clique no CST para abrir a aba com as linhas daquela empresa. Agrupamento pelo CST do PIS. "Notas" conta documentos distintos.');
   if (geral.cstDivergente > 0) aviso(`Atenção: ${geral.cstDivergente} linha(s) têm CST COFINS diferente do CST PIS; elas estão no grupo do CST PIS.`);
+  if (conferencia) {
+    aviso(textoConferencia(conferencia));
+    abaConferencia(wb, conferencia);
+  }
   ws.views = [{ state: 'frozen', ySplit: 1 }];
 
   const buffer = await wb.xlsx.writeBuffer();
   return new Uint8Array(buffer);
 }
 
-export async function gerarPdfRelatorioCstEmpresas(grupos: GrupoEmpresa[], meta: MetaRelatorio, nomeBase: string, incluirDetalhe: boolean) {
+export async function gerarPdfRelatorioCstEmpresas(grupos: GrupoEmpresa[], meta: MetaRelatorio, nomeBase: string, incluirDetalhe: boolean, conferencia?: ConferenciaNfce) {
   const empresas = prepararEmpresas(grupos);
   const todos = empresas.flatMap((e) => e.itens);
   const geral = resumirPorCst(todos);
@@ -470,5 +509,6 @@ export async function gerarPdfRelatorioCstEmpresas(grupos: GrupoEmpresa[], meta:
   ];
   if (geral.cstDivergente > 0) obs.push(`Atenção: ${geral.cstDivergente} linha(s) têm CST COFINS diferente do CST PIS; elas aparecem no grupo do CST PIS.`);
   if (!incluirDetalhe) obs.push('Este PDF traz só os resumos; o detalhamento linha a linha está no Excel (uma aba por empresa e CST).');
+  if (conferencia) obs.push(textoConferencia(conferencia));
   await gerarPdf(meta, tabelas, nomeBase, obs);
 }

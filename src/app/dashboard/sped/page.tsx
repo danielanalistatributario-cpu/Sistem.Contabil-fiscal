@@ -9,6 +9,7 @@ import { gerarRelatorioNFeExcel } from '@/lib/sped-nfe-excel';
 import { mapearSpedParaItensTributo } from '@/lib/sped-excel-tributos';
 import { mapearFreteContribuicoesParaItensTributo } from '@/lib/sped-frete-contribuicoes';
 import { mapearC175ParaItensTributo } from '@/lib/sped-c175-contribuicoes';
+import { detalharNfce, lerRelatorioSaida, type ItemRelatorio } from '@/lib/sped-detalhar-nfce';
 import { gerarExcelRelatorioCst, gerarPdfRelatorioCst, gerarExcelRelatorioCstEmpresas, gerarPdfRelatorioCstEmpresas, lerEstabelecimentos, separarPorEmpresa, tipoEstabelecimento, type Estabelecimento } from '@/lib/sped-relatorio-cst';
 import { gerarExcelTributos, COLUNAS_PLANILHA_TRIBUTOS, COLUNAS_PLANILHA_TRIBUTOS_PADRAO, COLUNAS_PLANILHA_TRIBUTOS_EXTRAS } from '@/lib/analise-fiscal-excel-tributos';
 import { analisarNumeracaoSaida, extrairFaixasNumeracao, COD_MOD_LABELS, STATUS_SF3_LABELS } from '@/lib/sped-numeracao';
@@ -99,6 +100,29 @@ export default function SpedPage() {
   const [empresaCst, setEmpresaCst] = useState('TODAS');
   const [empresasCst, setEmpresasCst] = useState<Estabelecimento[]>([]);
   const [avisoCst, setAvisoCst] = useState<string | null>(null);
+  // relatório(s) de saída do Protheus (opcional): detalha por produto as NFC-e que o SPED traz só no C175
+  const [relSaida, setRelSaida] = useState<{ nomes: string[]; itens: ItemRelatorio[] } | null>(null);
+  const [lendoRelSaida, setLendoRelSaida] = useState(false);
+  const [erroRelSaida, setErroRelSaida] = useState<string | null>(null);
+
+  async function handleRelatorioSaida(arquivos: File[]) {
+    if (arquivos.length === 0) return;
+    setErroRelSaida(null);
+    setLendoRelSaida(true);
+    // deixa a tela desenhar o "Lendo..." antes de travar na leitura da planilha
+    await new Promise((r) => setTimeout(r, 50));
+    try {
+      const itensRel: ItemRelatorio[] = [];
+      for (const a of arquivos) for (const i of lerRelatorioSaida(await a.arrayBuffer())) itensRel.push(i);
+      if (itensRel.length === 0) throw new Error('O relatório não tem linhas de NFC-e (modelo 65).');
+      setRelSaida({ nomes: arquivos.map((a) => a.name), itens: itensRel });
+    } catch (e) {
+      setRelSaida(null);
+      setErroRelSaida(e instanceof Error ? e.message : 'Não foi possível ler o relatório de saída.');
+    } finally {
+      setLendoRelSaida(false);
+    }
+  }
 
   useEffect(() => {
     let cancelado = false;
@@ -318,11 +342,14 @@ export default function SpedPage() {
     setErroRelatorioCst(null);
     setAvisoCst(null);
     try {
-      const itens = await carregarItensTributos();
-      if (!itens || itens.length === 0) {
+      const itensSped = await carregarItensTributos();
+      if (!itensSped || itensSped.length === 0) {
         setErroRelatorioCst('Nenhum item de nota fiscal (registros C100/C170, C175 ou D100/D101/D105) foi encontrado no arquivo.');
         return;
       }
+      const detalhado = relSaida ? detalharNfce(itensSped, relSaida.itens) : null;
+      const itens = detalhado ? detalhado.itens : itensSped;
+      const conferencia = detalhado?.conferencia;
       const base = `RELATORIO_POR_CST_${file.name.replace(/\.[^.]+$/, '')}`;
       const estabelecimentos = lerEstabelecimentos(await lerTextoSped(file));
       const dmyPeriodo = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
@@ -347,19 +374,24 @@ export default function SpedPage() {
         if (semLinhas.length > 0) setAvisoCst(`Sem linhas de nota fiscal para: ${semLinhas.join('; ')}.`);
         const nome = `RELATORIO_POR_CST_TODAS-EMPRESAS_${mesAno}`;
         if (tipo === 'excel') {
-          baixarBlob(await gerarExcelRelatorioCstEmpresas(grupos), `${nome}.xlsx`);
+          baixarBlob(await gerarExcelRelatorioCstEmpresas(grupos, conferencia), `${nome}.xlsx`);
         } else {
           const comLinhas = grupos.filter((g) => g.itens.length > 0).length;
           await gerarPdfRelatorioCstEmpresas(
             grupos,
             { empresa: { nome: `${result.nomeEmpresa || '—'} — ${comLinhas} empresas`, cnpj: result.cnpjEmpresa || '', ie: '', uf: '' }, periodo, titulo: 'Relatório por CST — PIS/COFINS (por empresa)', fonte },
             nome,
-            detalheNoPdfCst
+            detalheNoPdfCst,
+            conferencia
           );
         }
         registrar();
         return;
       }
+
+      // conferência das NFC-e: do arquivo todo, ou só da empresa quando o arquivo é de uma empresa
+      const conferenciaDe = (cnpj: string | null) =>
+        !relSaida || !cnpj ? conferencia : detalharNfce(itensSped.filter((i) => String(i.extras?.['CNPJ do Estabelecimento'] ?? '').replace(/D/g, '') === cnpj), relSaida.itens).conferencia;
 
       // um "trabalho" por arquivo a gerar
       type Trabalho = { itens: typeof itens; nome: string; empresa: { nome: string; cnpj: string; ie: string; uf: string }; identificacao?: string };
@@ -389,7 +421,7 @@ export default function SpedPage() {
         // pequena pausa entre downloads para o navegador não descartar nenhum
         if (indice > 0) await new Promise((r) => setTimeout(r, 600));
         if (tipo === 'excel') {
-          baixarBlob(await gerarExcelRelatorioCst(t.itens, t.identificacao), `${t.nome}.xlsx`);
+          baixarBlob(await gerarExcelRelatorioCst(t.itens, t.identificacao, conferenciaDe(t.identificacao ? t.empresa.cnpj : null)), `${t.nome}.xlsx`);
         } else {
           await gerarPdfRelatorioCst(
             t.itens,
@@ -400,7 +432,8 @@ export default function SpedPage() {
               fonte,
             },
             t.nome,
-            detalheNoPdfCst
+            detalheNoPdfCst,
+            conferenciaDe(t.identificacao ? t.empresa.cnpj : null)
           );
         }
       }
@@ -1571,6 +1604,32 @@ export default function SpedPage() {
                 {empresaCst === 'SEPARADAS' && <span className="text-gray-400">Se o navegador pedir, permita baixar vários arquivos.</span>}
               </div>
             )}
+            <div className="mt-3 text-xs text-gray-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="rel-saida" className="font-medium">Relatório de saída do Protheus (opcional):</label>
+                <input
+                  id="rel-saida"
+                  type="file"
+                  accept=".xlsx,.xls"
+                  multiple
+                  disabled={lendoRelSaida || !!gerandoRelatorioCst}
+                  onChange={(e) => handleRelatorioSaida(Array.from(e.target.files ?? []))}
+                  className="text-xs"
+                />
+                {relSaida && (
+                  <button onClick={() => setRelSaida(null)} className="text-gray-500 underline">
+                    Não usar
+                  </button>
+                )}
+              </div>
+              <p className="text-gray-400 mt-1">
+                Mostra os produtos das NFC-e que o SPED Contribuições traz só no registro analítico (C175). A nota só é detalhada quando fecha com o SPED por chave, CFOP e CST de PIS; as demais ficam na aba
+                &quot;Conferência NFC-e&quot;. O arquivo é lido no seu navegador.
+              </p>
+              {lendoRelSaida && <p className="text-brand mt-1">Lendo o relatório de saída… (arquivos grandes levam alguns segundos)</p>}
+              {relSaida && <p className="text-teal mt-1">✔ {relSaida.nomes.join(', ')} — {relSaida.itens.length.toLocaleString('pt-BR')} linhas de NFC-e.</p>}
+              {erroRelSaida && <p className="text-red-600 mt-1">{erroRelSaida}</p>}
+            </div>
             {avisoCst && <p className="text-xs text-amber-700 mt-2">{avisoCst}</p>}
             <label className="mt-3 flex items-center gap-2 text-xs text-gray-600 cursor-pointer w-fit">
               <input
