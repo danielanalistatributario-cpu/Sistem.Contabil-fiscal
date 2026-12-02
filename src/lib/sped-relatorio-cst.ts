@@ -56,6 +56,47 @@ const cstDe = (i: ItemTributo): string => (i.cstPis || '').trim();
 const rotuloCst = (cst: string): string => cst || SEM_CST;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+// ---------------------------------------------------------------------
+// Empresas (estabelecimentos) do arquivo — registro 0140 do EFD Contribuições
+// ---------------------------------------------------------------------
+
+export type Estabelecimento = { codigo: string; nome: string; cnpj: string; uf: string; ie: string };
+
+const soDigitos = (s: string | null | undefined) => (s || '').replace(/\D/g, '');
+
+// |0140|COD_EST|NOME|CNPJ|UF|IE|COD_MUN|IM|SUFRAMA|
+export function lerEstabelecimentos(texto: string): Estabelecimento[] {
+  const out: Estabelecimento[] = [];
+  for (const linha of texto.split(/\r?\n/)) {
+    if (!linha.startsWith('|0140|')) continue;
+    const c = linha.split('|');
+    out.push({ codigo: c[2] || '', nome: c[3] || '', cnpj: soDigitos(c[4]), uf: c[5] || '', ie: c[6] || '' });
+  }
+  return out;
+}
+
+// "Matriz" para o CNPJ de ordem 0001; as demais, "Filial 0004"
+export const tipoEstabelecimento = (e: Estabelecimento): string => (e.cnpj.slice(8, 12) === '0001' ? 'Matriz' : `Filial ${e.cnpj.slice(8, 12)}`);
+
+export type GrupoEmpresa = { empresa: Estabelecimento; itens: ItemTributo[] };
+
+// Separa as linhas pelo CNPJ do estabelecimento (C010/D010). Linha cujo CNPJ não está no 0140 não é
+// descartada: vira um grupo próprio com o CNPJ que veio nela.
+export function separarPorEmpresa(itens: ItemTributo[], estabelecimentos: Estabelecimento[]): GrupoEmpresa[] {
+  const grupos = new Map<string, GrupoEmpresa>();
+  for (const e of estabelecimentos) grupos.set(e.cnpj, { empresa: e, itens: [] });
+  for (const i of itens) {
+    const cnpj = soDigitos(i.extras?.['CNPJ do Estabelecimento'] as string);
+    let g = grupos.get(cnpj);
+    if (!g) {
+      g = { empresa: { codigo: '', nome: 'Estabelecimento sem cadastro no 0140', cnpj, uf: '', ie: '' }, itens: [] };
+      grupos.set(cnpj, g);
+    }
+    g.itens.push(i);
+  }
+  return [...grupos.values()];
+}
+
 export type ResumoCst = {
   cst: string; // '' = sem CST PIS
   rotulo: string; // "CST 06" / "Sem CST PIS"
@@ -137,7 +178,7 @@ export function resumirPorCst(itens: ItemTributo[]): ResumoRelatorioCst {
 // Excel
 // ---------------------------------------------------------------------
 
-export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[]): Promise<Uint8Array> {
+export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[], identificacao?: string): Promise<Uint8Array> {
   const itens = normalizarItens(itensOriginais);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Portal Fiscal e Contábil';
@@ -188,6 +229,7 @@ export async function gerarExcelRelatorioCst(itensOriginais: ItemTributo[]): Pro
     c.value = txt;
     c.font = { italic: true, color: { argb: 'FF666666' } };
   };
+  if (identificacao) aviso(`Empresa: ${identificacao}`);
   aviso('As abas "CST nn" agrupam as linhas pelo CST do PIS. "Notas" conta documentos distintos (chave da NF-e, ou número + CNPJ/CPF).');
   if (resumo.cstDivergente > 0) aviso(`Atenção: ${resumo.cstDivergente} linha(s) têm CST COFINS diferente do CST PIS; elas estão no grupo do CST PIS.`);
 

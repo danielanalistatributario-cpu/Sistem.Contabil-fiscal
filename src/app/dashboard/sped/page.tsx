@@ -9,10 +9,21 @@ import { gerarRelatorioNFeExcel } from '@/lib/sped-nfe-excel';
 import { mapearSpedParaItensTributo } from '@/lib/sped-excel-tributos';
 import { mapearFreteContribuicoesParaItensTributo } from '@/lib/sped-frete-contribuicoes';
 import { mapearC175ParaItensTributo } from '@/lib/sped-c175-contribuicoes';
-import { gerarExcelRelatorioCst, gerarPdfRelatorioCst } from '@/lib/sped-relatorio-cst';
+import { gerarExcelRelatorioCst, gerarPdfRelatorioCst, lerEstabelecimentos, separarPorEmpresa, tipoEstabelecimento, type Estabelecimento } from '@/lib/sped-relatorio-cst';
 import { gerarExcelTributos, COLUNAS_PLANILHA_TRIBUTOS, COLUNAS_PLANILHA_TRIBUTOS_PADRAO, COLUNAS_PLANILHA_TRIBUTOS_EXTRAS } from '@/lib/analise-fiscal-excel-tributos';
 import { analisarNumeracaoSaida, extrairFaixasNumeracao, COD_MOD_LABELS, STATUS_SF3_LABELS } from '@/lib/sped-numeracao';
 import { lerSituacaoNotasSf3, construirMapaSf3, CSTAT_LABELS, type NotaSf3 } from '@/lib/sf3-situacao-reader';
+
+// O SPED costuma vir em Latin-1/Windows-1252; file.text() lê como UTF-8 e estraga os acentos.
+// Usa UTF-8 só quando o arquivo é UTF-8 válido.
+async function lerTextoSped(arquivo: File): Promise<string> {
+  const bytes = await arquivo.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
 
 type NotaRetornoDiferente = {
   modelo: string;
@@ -84,6 +95,25 @@ export default function SpedPage() {
   const [gerandoRelatorioCst, setGerandoRelatorioCst] = useState<'excel' | 'pdf' | null>(null);
   const [erroRelatorioCst, setErroRelatorioCst] = useState<string | null>(null);
   const [detalheNoPdfCst, setDetalheNoPdfCst] = useState(true);
+  // relatório por CST: 'SEPARADAS' = um arquivo por empresa · 'JUNTAS' = um só · CNPJ = só aquela empresa
+  const [empresaCst, setEmpresaCst] = useState('SEPARADAS');
+  const [empresasCst, setEmpresasCst] = useState<Estabelecimento[]>([]);
+  const [avisoCst, setAvisoCst] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelado = false;
+    setEmpresasCst([]);
+    setEmpresaCst('SEPARADAS');
+    setAvisoCst(null);
+    if (file) {
+      lerTextoSped(file).then((t) => {
+        if (!cancelado) setEmpresasCst(lerEstabelecimentos(t));
+      });
+    }
+    return () => {
+      cancelado = true;
+    };
+  }, [file]);
   const [erroExcelTributos, setErroExcelTributos] = useState<string | null>(null);
   // Colunas escolhidas pro export da Planilha ICMS/PIS/COFINS (layout
   // original por padrão; as "adicionais do SPED" — CNPJ/CPF, Fornecedor etc.
@@ -271,7 +301,7 @@ export default function SpedPage() {
   // Itens da planilha ICMS/PIS/COFINS (e do relatório por CST) a partir do arquivo carregado.
   async function carregarItensTributos() {
     if (!file) return null;
-    const texto = await file.text();
+    const texto = await lerTextoSped(file);
     const rows = buildRelatorioNFeRows(texto);
     // Fretes (CT-e: D100/D101/D105) do EFD Contribuições também têm crédito
     // de PIS/COFINS (ex: CST 53) e entram na planilha, depois dos itens.
@@ -286,6 +316,7 @@ export default function SpedPage() {
     if (!file || !result) return;
     setGerandoRelatorioCst(tipo);
     setErroRelatorioCst(null);
+    setAvisoCst(null);
     try {
       const itens = await carregarItensTributos();
       if (!itens || itens.length === 0) {
@@ -293,23 +324,51 @@ export default function SpedPage() {
         return;
       }
       const base = `RELATORIO_POR_CST_${file.name.replace(/\.[^.]+$/, '')}`;
-      if (tipo === 'excel') {
-        baixarBlob(await gerarExcelRelatorioCst(itens), `${base}.xlsx`);
-      } else {
-        const dmy = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
-        const periodo = result.competenciaInicio && result.competenciaFim ? `${dmy(result.competenciaInicio)} a ${dmy(result.competenciaFim)}` : result.competencia || '—';
-        const detalhe = detalheNoPdfCst;
-        await gerarPdfRelatorioCst(
-          itens,
-          {
-            empresa: { nome: result.nomeEmpresa || '—', cnpj: result.cnpjEmpresa || '', ie: '', uf: '' },
-            periodo,
-            titulo: 'Relatório por CST — PIS/COFINS',
-            fonte: result.tipoSped === 'contribuicoes' ? 'SPED Contribuições (EFD PIS/COFINS)' : 'SPED Fiscal (EFD ICMS/IPI)',
-          },
-          base,
-          detalhe
-        );
+      const estabelecimentos = lerEstabelecimentos(await lerTextoSped(file));
+      // um "trabalho" por arquivo a gerar
+      type Trabalho = { itens: typeof itens; nome: string; empresa: { nome: string; cnpj: string; ie: string; uf: string }; identificacao?: string };
+      const arquivoUnico: Trabalho = { itens, nome: base, empresa: { nome: result.nomeEmpresa || '—', cnpj: result.cnpjEmpresa || '', ie: '', uf: '' } };
+      let trabalhos: Trabalho[] = [arquivoUnico];
+      const semMovimento: string[] = [];
+      if (estabelecimentos.length > 1 && empresaCst !== 'JUNTAS') {
+        trabalhos = [];
+        for (const g of separarPorEmpresa(itens, estabelecimentos)) {
+          if (empresaCst !== 'SEPARADAS' && g.empresa.cnpj !== empresaCst) continue;
+          const rotulo = `${tipoEstabelecimento(g.empresa)} — ${g.empresa.nome} — CNPJ ${g.empresa.cnpj}`;
+          if (g.itens.length === 0) {
+            semMovimento.push(rotulo);
+            continue;
+          }
+          trabalhos.push({
+            itens: g.itens,
+            nome: `RELATORIO_POR_CST_${tipoEstabelecimento(g.empresa).replace(' ', '-')}_${g.empresa.cnpj}_${(result.competenciaInicio || '').slice(4, 6)}-${(result.competenciaInicio || '').slice(0, 4)}`,
+            empresa: { nome: `${g.empresa.nome} (${tipoEstabelecimento(g.empresa)})`, cnpj: g.empresa.cnpj, ie: g.empresa.ie, uf: g.empresa.uf },
+            identificacao: rotulo,
+          });
+        }
+      }
+      if (semMovimento.length > 0) setAvisoCst(`Sem linhas de nota fiscal para: ${semMovimento.join('; ')}.`);
+      for (const [indice, t] of trabalhos.entries()) {
+        // pequena pausa entre downloads para o navegador não descartar nenhum
+        if (indice > 0) await new Promise((r) => setTimeout(r, 600));
+        if (tipo === 'excel') {
+          baixarBlob(await gerarExcelRelatorioCst(t.itens, t.identificacao), `${t.nome}.xlsx`);
+        } else {
+          const dmy = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
+          const periodo = result.competenciaInicio && result.competenciaFim ? `${dmy(result.competenciaInicio)} a ${dmy(result.competenciaFim)}` : result.competencia || '—';
+          const detalhe = detalheNoPdfCst;
+          await gerarPdfRelatorioCst(
+            t.itens,
+            {
+              empresa: t.empresa,
+              periodo,
+              titulo: 'Relatório por CST — PIS/COFINS',
+              fonte: result.tipoSped === 'contribuicoes' ? 'SPED Contribuições (EFD PIS/COFINS)' : 'SPED Fiscal (EFD ICMS/IPI)',
+            },
+            t.nome,
+            detalhe
+          );
+        }
       }
       fetch('/api/sped/excel-tributos', {
         method: 'POST',
@@ -1467,6 +1526,22 @@ export default function SpedPage() {
                 </button>
               </div>
             </div>
+            {empresasCst.length > 1 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                <label htmlFor="empresa-cst" className="font-medium">Empresa:</label>
+                <select id="empresa-cst" value={empresaCst} onChange={(e) => setEmpresaCst(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1.5 text-xs">
+                  <option value="SEPARADAS">Todas — um arquivo para cada empresa</option>
+                  {empresasCst.map((e) => (
+                    <option key={e.cnpj} value={e.cnpj}>
+                      Só {tipoEstabelecimento(e)} — {e.nome} — {e.cnpj} ({e.uf})
+                    </option>
+                  ))}
+                  <option value="JUNTAS">Todas juntas em um arquivo só</option>
+                </select>
+                {empresaCst === 'SEPARADAS' && <span className="text-gray-400">Se o navegador pedir, permita baixar vários arquivos.</span>}
+              </div>
+            )}
+            {avisoCst && <p className="text-xs text-amber-700 mt-2">{avisoCst}</p>}
             <label className="mt-3 flex items-center gap-2 text-xs text-gray-600 cursor-pointer w-fit">
               <input
                 type="checkbox"

@@ -230,6 +230,14 @@ export function buildRelatorioNFeRows(spedText: string): RelatorioNFeRow[] {
         cnpjEstabelecimento = (tipoSped === 'contribuicoes' ? c[8] : c[6]) || '';
         break;
       }
+      // EFD Contribuições: cada C010 abre os documentos de um estabelecimento (CNPJ próprio)
+      case 'C010': {
+        flushC190SemC170();
+        docAtual = null;
+        c190Buffer = [];
+        cnpjEstabelecimento = c[1] || cnpjEstabelecimento;
+        break;
+      }
       case '0150': {
         const codPart = c[1] || '';
         participantes[codPart] = {

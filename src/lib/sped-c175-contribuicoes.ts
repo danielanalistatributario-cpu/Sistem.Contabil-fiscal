@@ -91,6 +91,10 @@ export function mapearC175ParaItensTributo(spedText: string): ItemTributo[] {
       case '0000':
         cnpjEstabelecimento = c[8] || '';
         break;
+      case 'C010':
+        fecharDocumento();
+        cnpjEstabelecimento = c[1] || cnpjEstabelecimento;
+        break;
       case '0150':
         participantes[c[1] || ''] = {
           nome: c[2] || '',
