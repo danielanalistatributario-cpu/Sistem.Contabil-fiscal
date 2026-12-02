@@ -347,6 +347,14 @@ export default function SpedPage() {
         setErroRelatorioCst('Nenhum item de nota fiscal (registros C100/C170, C175 ou D100/D101/D105) foi encontrado no arquivo.');
         return;
       }
+      if (!itensSped.some((i) => (i.cstPis || '').trim())) {
+        setErroRelatorioCst(
+          result.tipoSped === 'icms_ipi'
+            ? 'Este arquivo é SPED Fiscal (ICMS/IPI) e não traz CST de PIS em nenhuma linha. Carregue o SPED Contribuições (EFD PIS/COFINS) para gerar o relatório por CST.'
+            : 'Nenhuma linha deste arquivo traz CST de PIS. Confira se é o SPED Contribuições (EFD PIS/COFINS) correto.'
+        );
+        return;
+      }
       const detalhado = relSaida ? detalharNfce(itensSped, relSaida.itens) : null;
       const itens = detalhado ? detalhado.itens : itensSped;
       const conferencia = detalhado?.conferencia;
@@ -1589,6 +1597,12 @@ export default function SpedPage() {
                 </button>
               </div>
             </div>
+            {result.tipoSped === 'icms_ipi' && (
+              <p className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Atenção: o arquivo carregado é <strong>SPED Fiscal (ICMS/IPI)</strong>, que normalmente não traz o CST de PIS/COFINS. Para o relatório por CST, carregue o{' '}
+                <strong>SPED Contribuições (EFD PIS/COFINS)</strong>.
+              </p>
+            )}
             {empresasCst.length > 1 && (
               <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
                 <label htmlFor="empresa-cst" className="font-medium">Empresa:</label>
