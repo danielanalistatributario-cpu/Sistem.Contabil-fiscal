@@ -9,7 +9,7 @@ import { gerarRelatorioNFeExcel } from '@/lib/sped-nfe-excel';
 import { mapearSpedParaItensTributo } from '@/lib/sped-excel-tributos';
 import { mapearFreteContribuicoesParaItensTributo } from '@/lib/sped-frete-contribuicoes';
 import { mapearC175ParaItensTributo } from '@/lib/sped-c175-contribuicoes';
-import { gerarExcelRelatorioCst, gerarPdfRelatorioCst, lerEstabelecimentos, separarPorEmpresa, tipoEstabelecimento, type Estabelecimento } from '@/lib/sped-relatorio-cst';
+import { gerarExcelRelatorioCst, gerarPdfRelatorioCst, gerarExcelRelatorioCstEmpresas, gerarPdfRelatorioCstEmpresas, lerEstabelecimentos, separarPorEmpresa, tipoEstabelecimento, type Estabelecimento } from '@/lib/sped-relatorio-cst';
 import { gerarExcelTributos, COLUNAS_PLANILHA_TRIBUTOS, COLUNAS_PLANILHA_TRIBUTOS_PADRAO, COLUNAS_PLANILHA_TRIBUTOS_EXTRAS } from '@/lib/analise-fiscal-excel-tributos';
 import { analisarNumeracaoSaida, extrairFaixasNumeracao, COD_MOD_LABELS, STATUS_SF3_LABELS } from '@/lib/sped-numeracao';
 import { lerSituacaoNotasSf3, construirMapaSf3, CSTAT_LABELS, type NotaSf3 } from '@/lib/sf3-situacao-reader';
@@ -95,15 +95,15 @@ export default function SpedPage() {
   const [gerandoRelatorioCst, setGerandoRelatorioCst] = useState<'excel' | 'pdf' | null>(null);
   const [erroRelatorioCst, setErroRelatorioCst] = useState<string | null>(null);
   const [detalheNoPdfCst, setDetalheNoPdfCst] = useState(true);
-  // relatório por CST: 'SEPARADAS' = um arquivo por empresa · 'JUNTAS' = um só · CNPJ = só aquela empresa
-  const [empresaCst, setEmpresaCst] = useState('SEPARADAS');
+  // relatório por CST: 'TODAS' = relatório único por empresa e CST · 'SEPARADAS' = um arquivo por empresa · CNPJ = só aquela
+  const [empresaCst, setEmpresaCst] = useState('TODAS');
   const [empresasCst, setEmpresasCst] = useState<Estabelecimento[]>([]);
   const [avisoCst, setAvisoCst] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelado = false;
     setEmpresasCst([]);
-    setEmpresaCst('SEPARADAS');
+    setEmpresaCst('TODAS');
     setAvisoCst(null);
     if (file) {
       lerTextoSped(file).then((t) => {
@@ -325,12 +325,48 @@ export default function SpedPage() {
       }
       const base = `RELATORIO_POR_CST_${file.name.replace(/\.[^.]+$/, '')}`;
       const estabelecimentos = lerEstabelecimentos(await lerTextoSped(file));
+      const dmyPeriodo = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
+      const periodo = result.competenciaInicio && result.competenciaFim ? `${dmyPeriodo(result.competenciaInicio)} a ${dmyPeriodo(result.competenciaFim)}` : result.competencia || '—';
+      const mesAno = `${(result.competenciaInicio || '').slice(4, 6)}-${(result.competenciaInicio || '').slice(0, 4)}`;
+      const fonte = result.tipoSped === 'contribuicoes' ? 'SPED Contribuições (EFD PIS/COFINS)' : 'SPED Fiscal (EFD ICMS/IPI)';
+      // detalhamento linha a linha em arquivo grande vira um PDF enorme: pede confirmação
+      const confirmarPdf = (linhas: number) =>
+        tipo !== 'pdf' || !detalheNoPdfCst || linhas <= 15000 || window.confirm(`O PDF com o detalhamento de ${linhas.toLocaleString('pt-BR')} linhas terá cerca de ${Math.ceil(linhas / 40).toLocaleString('pt-BR')} páginas e pode demorar ou travar o navegador.\n\nOK = gerar assim mesmo · Cancelar = não gerar (desmarque o detalhamento para um PDF só com os resumos).`);
+      const registrar = () =>
+        fetch('/api/sped/excel-tributos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: `Relatório por CST (${tipo === 'excel' ? 'Excel' : 'PDF'}) — ${file.name}`, totalLinhas: itens.length }),
+        }).catch(() => {});
+
+      // várias empresas num relatório só, com visão por empresa e por CST
+      if (estabelecimentos.length > 1 && empresaCst === 'TODAS') {
+        if (!confirmarPdf(itens.length)) return;
+        const grupos = separarPorEmpresa(itens, estabelecimentos);
+        const semLinhas = grupos.filter((g) => g.itens.length === 0).map((g) => `${tipoEstabelecimento(g.empresa)} (${g.empresa.cnpj})`);
+        if (semLinhas.length > 0) setAvisoCst(`Sem linhas de nota fiscal para: ${semLinhas.join('; ')}.`);
+        const nome = `RELATORIO_POR_CST_TODAS-EMPRESAS_${mesAno}`;
+        if (tipo === 'excel') {
+          baixarBlob(await gerarExcelRelatorioCstEmpresas(grupos), `${nome}.xlsx`);
+        } else {
+          const comLinhas = grupos.filter((g) => g.itens.length > 0).length;
+          await gerarPdfRelatorioCstEmpresas(
+            grupos,
+            { empresa: { nome: `${result.nomeEmpresa || '—'} — ${comLinhas} empresas`, cnpj: result.cnpjEmpresa || '', ie: '', uf: '' }, periodo, titulo: 'Relatório por CST — PIS/COFINS (por empresa)', fonte },
+            nome,
+            detalheNoPdfCst
+          );
+        }
+        registrar();
+        return;
+      }
+
       // um "trabalho" por arquivo a gerar
       type Trabalho = { itens: typeof itens; nome: string; empresa: { nome: string; cnpj: string; ie: string; uf: string }; identificacao?: string };
       const arquivoUnico: Trabalho = { itens, nome: base, empresa: { nome: result.nomeEmpresa || '—', cnpj: result.cnpjEmpresa || '', ie: '', uf: '' } };
       let trabalhos: Trabalho[] = [arquivoUnico];
       const semMovimento: string[] = [];
-      if (estabelecimentos.length > 1 && empresaCst !== 'JUNTAS') {
+      if (estabelecimentos.length > 1) {
         trabalhos = [];
         for (const g of separarPorEmpresa(itens, estabelecimentos)) {
           if (empresaCst !== 'SEPARADAS' && g.empresa.cnpj !== empresaCst) continue;
@@ -341,40 +377,34 @@ export default function SpedPage() {
           }
           trabalhos.push({
             itens: g.itens,
-            nome: `RELATORIO_POR_CST_${tipoEstabelecimento(g.empresa).replace(' ', '-')}_${g.empresa.cnpj}_${(result.competenciaInicio || '').slice(4, 6)}-${(result.competenciaInicio || '').slice(0, 4)}`,
+            nome: `RELATORIO_POR_CST_${tipoEstabelecimento(g.empresa).replace(' ', '-')}_${g.empresa.cnpj}_${mesAno}`,
             empresa: { nome: `${g.empresa.nome} (${tipoEstabelecimento(g.empresa)})`, cnpj: g.empresa.cnpj, ie: g.empresa.ie, uf: g.empresa.uf },
             identificacao: rotulo,
           });
         }
       }
       if (semMovimento.length > 0) setAvisoCst(`Sem linhas de nota fiscal para: ${semMovimento.join('; ')}.`);
+      if (!confirmarPdf(Math.max(0, ...trabalhos.map((t) => t.itens.length)))) return;
       for (const [indice, t] of trabalhos.entries()) {
         // pequena pausa entre downloads para o navegador não descartar nenhum
         if (indice > 0) await new Promise((r) => setTimeout(r, 600));
         if (tipo === 'excel') {
           baixarBlob(await gerarExcelRelatorioCst(t.itens, t.identificacao), `${t.nome}.xlsx`);
         } else {
-          const dmy = (s: string | null) => (s && s.length === 8 ? `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(0, 4)}` : '');
-          const periodo = result.competenciaInicio && result.competenciaFim ? `${dmy(result.competenciaInicio)} a ${dmy(result.competenciaFim)}` : result.competencia || '—';
-          const detalhe = detalheNoPdfCst;
           await gerarPdfRelatorioCst(
             t.itens,
             {
               empresa: t.empresa,
               periodo,
               titulo: 'Relatório por CST — PIS/COFINS',
-              fonte: result.tipoSped === 'contribuicoes' ? 'SPED Contribuições (EFD PIS/COFINS)' : 'SPED Fiscal (EFD ICMS/IPI)',
+              fonte,
             },
             t.nome,
-            detalhe
+            detalheNoPdfCst
           );
         }
       }
-      fetch('/api/sped/excel-tributos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName: `Relatório por CST (${tipo === 'excel' ? 'Excel' : 'PDF'}) — ${file.name}`, totalLinhas: itens.length }),
-      }).catch(() => {});
+      registrar();
     } catch {
       setErroRelatorioCst('Falha ao gerar o relatório por CST.');
     } finally {
@@ -1530,13 +1560,13 @@ export default function SpedPage() {
               <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-600">
                 <label htmlFor="empresa-cst" className="font-medium">Empresa:</label>
                 <select id="empresa-cst" value={empresaCst} onChange={(e) => setEmpresaCst(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1.5 text-xs">
-                  <option value="SEPARADAS">Todas — um arquivo para cada empresa</option>
+                  <option value="TODAS">Todas as empresas — relatório único (por empresa e CST)</option>
                   {empresasCst.map((e) => (
                     <option key={e.cnpj} value={e.cnpj}>
                       Só {tipoEstabelecimento(e)} — {e.nome} — {e.cnpj} ({e.uf})
                     </option>
                   ))}
-                  <option value="JUNTAS">Todas juntas em um arquivo só</option>
+                  <option value="SEPARADAS">Um arquivo para cada empresa</option>
                 </select>
                 {empresaCst === 'SEPARADAS' && <span className="text-gray-400">Se o navegador pedir, permita baixar vários arquivos.</span>}
               </div>

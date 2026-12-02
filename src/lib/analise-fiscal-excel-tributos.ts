@@ -175,7 +175,11 @@ export const COLUNAS_RELATORIO_CST: string[] = [
 // Colunas de valor que ganham a linha de total (SUBTOTAL, que acompanha o filtro) quando a aba pede totais.
 const COLUNAS_SOMAVEIS = ['Total', 'Base de ICMS', 'Valor do ICMS', 'Base de PIS', 'Base de COFINS', 'Valor do PIS', 'Valor da COFINS'];
 
-export type OpcoesAbaTributos = { totais?: boolean };
+export type OpcoesAbaTributos = {
+  totais?: boolean;
+  // colunas extras antes das demais (ex.: "Empresa" no relatório por CST de várias empresas)
+  colunasIniciais?: { header: string; width: number; valor: (item: ItemTributo) => string }[];
+};
 
 export async function gerarExcelTributos(itens: ItemTributo[], tituloAba: string, colunasSelecionadas?: string[]): Promise<Uint8Array> {
   const workbook = new ExcelJS.Workbook();
@@ -200,6 +204,8 @@ export function adicionarAbaTributos(workbook: ExcelJS.Workbook, tituloAba: stri
   const selecionadas = colunasSelecionadas ? new Set(colunasSelecionadas) : null;
   let colunas = COLUNAS_MESTRE.filter((c) => disponivel(c) && (selecionadas ? selecionadas.has(c.header) : !c.extra));
   if (colunas.length === 0) colunas = COLUNAS_MESTRE.filter((c) => disponivel(c) && !c.extra);
+
+  if (opcoes.colunasIniciais) colunas = [...opcoes.colunasIniciais.map((c) => ({ header: c.header, width: c.width, valor: (i: ItemTributo) => c.valor(i) })), ...colunas];
 
   sheet.columns = colunas.map((c) => ({ width: c.width }));
 
