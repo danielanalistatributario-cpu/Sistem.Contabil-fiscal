@@ -16,6 +16,11 @@ export type ItemDocRelatorio = {
   baseIcms: number;
   aliqIcms: number;
   valorIcms: number;
+  origem: string; // origem da mercadoria (1º dígito do CST do ICMS)
+  desconto: number;
+  frete: number;
+  despesa: number;
+  seguro: number;
 };
 
 export type DocRelatorio = {
@@ -82,7 +87,7 @@ function linhasDaAba(aoa: unknown[][], arquivo: string): Linha[] | null {
     filial: col('filial'), nf: col('notafiscal'), serie: col('serienf'), modelo: col('modelo'), especie: col('especie'), item: col('itemnf'), tipo: col('tiponf'), movto: col('movto'),
     emissao: col('emissao'), data: col('data'), doc: col('cnpjcpf'), nome: col('forneccliente'), uf: col('ufdanf'), produto: col('produto'), ncm: col('ncm'), tes: col('tes'), cfop: col('cfop'),
     cstIcms: col('csticms'), qtde: col('qtde'), unit: col('unitario'), total: col('total'), desc: col('desconto'), frete: col('frete'), desp: col('despesa'), seguro: col('seguro'),
-    baseIcms: col('baseicms'), aliq: col('aliqicms'), icms: col('valoricms'), chave: col('chavenf'),
+    baseIcms: col('baseicms'), aliq: col('aliqicms'), icms: col('valoricms'), chave: col('chavenf'), origem: col('origem'),
   };
   const faltando = (['nf', 'modelo', 'movto', 'emissao', 'cfop', 'total', 'chave'] as const).filter((k) => ix[k] < 0);
   if (faltando.length > 0) throw new Error(`O relatório "${arquivo}" não tem a(s) coluna(s): ${faltando.join(', ')}.`);
@@ -118,6 +123,11 @@ function linhasDaAba(aoa: unknown[][], arquivo: string): Linha[] | null {
       baseIcms: numero(l[ix.baseIcms]) ?? 0,
       aliqIcms: numero(l[ix.aliq]) ?? 0,
       valorIcms: numero(l[ix.icms]) ?? 0,
+      origem: codigoInicial(l[ix.origem]),
+      desconto: numero(l[ix.desc]) ?? 0,
+      frete,
+      despesa: numero(l[ix.desp]) ?? 0,
+      seguro: numero(l[ix.seguro]) ?? 0,
       extra,
     });
   }
@@ -179,7 +189,7 @@ export function montarDocumentos(arquivos: { nome: string; linhas: Linha[] }[]):
       valorIncompleto: linhas.some((l) => l.total === null),
       baseIcms: r2(linhas.reduce((s, l) => s + l.baseIcms, 0)),
       valorIcms: r2(linhas.reduce((s, l) => s + l.valorIcms, 0)),
-      itens: linhas.map(({ item, produto, ncm, tes, cfop, cstIcms, qtde, unitario, total, baseIcms, aliqIcms, valorIcms }) => ({ item, produto, ncm, tes, cfop, cstIcms, qtde, unitario, total, baseIcms, aliqIcms, valorIcms })),
+      itens: linhas.map(({ item, produto, ncm, tes, cfop, cstIcms, qtde, unitario, total, baseIcms, aliqIcms, valorIcms, origem, desconto, frete, despesa, seguro }) => ({ item, produto, ncm, tes, cfop, cstIcms, qtde, unitario, total, baseIcms, aliqIcms, valorIcms, origem, desconto, frete, despesa, seguro })),
       duplicidadeNoRelatorio: repetido,
     };
   });

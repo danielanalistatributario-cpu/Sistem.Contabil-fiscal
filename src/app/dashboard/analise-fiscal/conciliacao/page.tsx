@@ -8,6 +8,8 @@ import type { ArquivoEfd } from '@/lib/efd-icms/tipos';
 import { lerRelatorioProtheus, montarDocumentos, type DocRelatorio, type LinhaRelatorioProtheus } from '@/lib/conciliacao-sped/relatorio';
 import { conciliar, ROTULO_CATEGORIA, type Categoria, type Resultado, type Resumo } from '@/lib/conciliacao-sped/conciliar';
 import { gerarExcelConciliacao, gerarPdfConciliacao } from '@/lib/conciliacao-sped/exportar';
+import { textoDeBytes } from '@/lib/conciliacao-sped/incluir';
+import PainelInclusao from '@/components/analise-fiscal/PainelInclusaoSped';
 
 const POR_PAGINA = 100;
 const ABAS: Categoria[] = ['AUSENTE_SPED', 'DIVERGENTE', 'AUSENTE_RELATORIO', 'NAO_ESPERADO', 'CONCILIADO'];
@@ -35,6 +37,8 @@ function baixar(dados: Uint8Array, nome: string) {
 export default function ConciliacaoSpedPage() {
   const [usuario, setUsuario] = useState('Usuário');
   const [sped, setSped] = useState<ArquivoEfd | null>(null);
+  // texto do arquivo byte a byte (para gerar a cópia corrigida sem alterar o que não muda)
+  const [spedTexto, setSpedTexto] = useState('');
   const [relatorios, setRelatorios] = useState<{ nome: string; linhas: LinhaRelatorioProtheus[] }[]>([]);
   const [lendo, setLendo] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
@@ -74,6 +78,7 @@ export default function ConciliacaoSpedPage() {
       const falha = arq.alertas.find((a) => a.nivel === 'erro');
       if (falha) throw new Error(falha.mensagem);
       setSped(arq);
+      setSpedTexto(textoDeBytes(new Uint8Array(bytes)));
     } catch (e) {
       setSped(null);
       setErro(e instanceof Error ? e.message : 'Não foi possível ler o SPED.');
@@ -282,7 +287,7 @@ export default function ConciliacaoSpedPage() {
             {selecao.length > 0 && (
               <p className="text-xs bg-lime/10 border border-lime/60 rounded-lg px-3 py-2">
                 <strong>{selecao.length}</strong> documento(s) selecionado(s) para inclusão · R$ {brl(selecao.reduce((s, r) => s + r.valor, 0))} · ICMS R$ {brl(selecao.reduce((s, r) => s + r.valorIcms, 0))}.
-                A seleção vai para o Excel e o PDF com o seu nome. <strong>O SPED não é alterado.</strong>{' '}
+                A seleção vai para o Excel e o PDF com o seu nome. <strong>O SPED original não é alterado.</strong>{' '}
                 <button onClick={() => setSelecionados(new Set())} className="underline text-gray-500">limpar seleção</button>
               </p>
             )}
@@ -324,6 +329,9 @@ export default function ConciliacaoSpedPage() {
               <button onClick={() => setPagina(Math.min(paginas - 1, pg + 1))} disabled={pg >= paginas - 1} className="border border-gray-300 rounded px-2 py-1 disabled:opacity-40">Próxima ›</button>
             </div>
           </div>
+          {selecao.length > 0 && sped && (
+            <PainelInclusao sped={sped} texto={spedTexto} selecionados={selecao} todos={saida.resultados} documentos={relatorios} usuario={usuario} />
+          )}
         </>
       )}
     </div>
