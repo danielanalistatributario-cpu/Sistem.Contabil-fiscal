@@ -50,8 +50,8 @@ async function relatorioAlteracoes(g: Gerado, usuario: string, original: string)
     ['Validação', 'O arquivo precisa ser validado no PVA da EFD ICMS/IPI antes de transmitir.'],
     ...g.arquivo.avisos.map((a): [string, string] => ['Aviso', a]),
   ]);
-  aba('Documentos incluídos', [['Modelo', 8], ['Série', 8], ['Número', 12], ['Emissão', 12], ['Cliente', 40], ['Cód. participante', 18], ['Chave', 47], ['Valor', 14], ['Base ICMS', 14], ['ICMS', 14]],
-    g.docs.map((d) => [d.modelo, d.serie, d.numero, d.emissao.split('-').reverse().join('/'), d.nome, d.codPart, d.chave, d.vlDoc, d.vlBc, d.vlIcms]));
+  aba('Documentos incluídos', [['Operação', 10], ['Modelo', 8], ['Série', 8], ['Número', 12], ['Emissão', 12], ['Entrada/saída', 13], ['Participante', 40], ['Cód. participante', 18], ['Chave', 47], ['Valor', 14], ['Base ICMS', 14], ['ICMS', 14]],
+    g.docs.map((d) => [d.oper === 'E' ? 'Entrada' : 'Saída', d.modelo, d.serie, d.numero, d.emissao.split('-').reverse().join('/'), d.dtES.split('-').reverse().join('/'), d.nome, d.codPart, d.chave, d.vlDoc, d.vlBc, d.vlIcms]));
   aba('Apuração antes e depois', [['Campo', 36], ['Antes', 18], ['Depois', 18], ['Diferença', 18]], g.arquivo.apuracao.map((a) => [a.campo, a.antes, a.depois, Math.round((a.depois - a.antes) * 100) / 100]));
   aba('Linhas alteradas', [['Registro', 18], ['Antes', 90], ['Depois', 90]], g.arquivo.alteradas.map((a) => [a.registro, a.antes, a.depois]));
   aba('Linhas inseridas', [['Documento', 22], ['Linha', 150]], g.arquivo.inseridas.flatMap((i) => i.linhas.map((l) => [i.documento, l])));
@@ -100,7 +100,8 @@ export default function PainelInclusaoSped({
     setErro(null);
   }, [assinatura]);
 
-  const icms = analise.aptos.reduce((s, d) => s + d.vlIcms, 0);
+  const icms = analise.aptos.filter((d) => d.oper === 'S').reduce((s, d) => s + d.vlIcms, 0);
+  const entradas = analise.aptos.filter((d) => d.oper === 'E').length;
   const valor = analise.aptos.reduce((s, d) => s + d.vlDoc, 0);
 
   async function gerar() {
@@ -141,15 +142,16 @@ export default function PainelInclusaoSped({
       <div>
         <h2 className="font-display font-semibold text-brand">Incluir no SPED Fiscal</h2>
         <p className="text-xs text-gray-500 mt-1">
-          Nesta etapa entram somente <strong>saídas de emissão própria</strong> (NF-e e NFC-e), com os registros C100 e C190, e a apuração (E110 e E116) é recalculada. O arquivo original não é alterado.
+          Entram os documentos <strong>emitidos pela própria empresa</strong>: saídas (NF-e e NFC-e) e entradas (NF-e própria, como a compra de produtor rural), com os registros C100 e C190. A apuração (E110 e E116) é recalculada quando há
+          ICMS. Entradas de fornecedor continuam fora. O arquivo original não é alterado.
         </p>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-        <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">Aptos</p><p className="text-xl font-bold text-teal">{analise.aptos.length}</p></div>
+        <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">Aptos</p><p className="text-xl font-bold text-teal">{analise.aptos.length}</p><p className="text-[10px] text-gray-400">{entradas} entrada(s) · {analise.aptos.length - entradas} saída(s)</p></div>
         <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">Bloqueados</p><p className="text-xl font-bold text-amber-700">{analise.bloqueados.length}</p></div>
         <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">Valor dos aptos</p><p className="text-lg font-bold">R$ {brl(valor)}</p></div>
-        <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">ICMS a debitar</p><p className="text-lg font-bold">R$ {brl(icms)}</p></div>
+        <div className="border border-gray-100 rounded-lg px-3 py-2"><p className="text-[10px] uppercase text-gray-400">ICMS a debitar (saídas)</p><p className="text-lg font-bold">R$ {brl(icms)}</p></div>
       </div>
 
       {analise.bloqueados.length > 0 && (

@@ -1,4 +1,6 @@
-// Inclusão, no SPED Fiscal, de documentos de SAÍDA PRÓPRIA (NF-e 55 e NFC-e 65) aprovados pelo usuário.
+// Inclusão, no SPED Fiscal, de documentos de EMISSÃO PRÓPRIA aprovados pelo usuário: saídas (NF-e 55 e
+// NFC-e 65) e entradas emitidas pela própria empresa (NF-e 55, ex.: compra de produtor rural).
+// Entradas de fornecedor (emissão de terceiros) exigem itens (C170) e o XML — não entram aqui.
 //
 // Pelo Guia Prático da EFD ICMS/IPI, documento eletrônico de emissão própria é escriturado com C100 + C190
 // (sem itens C170, sem novo produto). O arquivo original não é alterado: gera-se uma cópia, preservando
@@ -11,11 +13,15 @@ import type { Resultado } from './conciliar';
 
 const CST_ACEITOS = new Set(['00', '20', '40', '41', '50', '60', '90']);
 const CFOP_BLOQUEADOS = new Set(['5601', '5602', '5605', '5929']);
+// entrada própria: só compra (para industrialização ou comercialização)
+const CFOP_ENTRADA = new Set(['1101', '1102', '2101', '2102']);
 
 export type Participante = { codigo: string; nome: string; documento: string };
 
 export type DocInclusao = {
   id: string;
+  oper: 'E' | 'S';
+  dtES: string; // data de entrada ou de saída
   numero: string;
   serie: string;
   modelo: string;
@@ -72,18 +78,19 @@ export function lerParticipantes(texto: string): Participante[] {
 const nomeBase = (s: string) =>
   s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 
-// "076712-01 - VENDAS VAREJINHO" → código de participante do Protheus: SA1 + filial + cliente(6) + loja
-export function codPartProtheus(nomeRelatorio: string, filial: string): { codigo: string; nome: string } | null {
+// "076712-01 - VENDAS VAREJINHO" → código de participante do Protheus:
+// SA1 (cliente) ou SA2 (fornecedor) + filial + código(6) + loja
+export function codPartProtheus(nomeRelatorio: string, filial: string, cadastroDe: 'SA1' | 'SA2' = 'SA1'): { codigo: string; nome: string } | null {
   const m = /^(\S{1,6})\s*-\s*(\d{2})\s*-\s*(.+)$/.exec(nomeRelatorio.trim());
-  return m ? { codigo: `SA1${filial.padStart(2, '0')}${m[1].padEnd(6, ' ')}${m[2]}`, nome: m[3] } : null;
+  return m ? { codigo: `${cadastroDe}${filial.padStart(2, '0')}${m[1].padEnd(6, ' ')}${m[2]}`, nome: m[3] } : null;
 }
 
 function resolverParticipante(r: Resultado, participantes: Map<string, Participante>, doSpedPorCliente: Map<string, string>): string | null {
-  // 1) outra nota do mesmo cliente do Protheus já escriturada neste arquivo
-  const herdado = doSpedPorCliente.get(r.nome);
+  // 1) outra nota do mesmo cliente/fornecedor do Protheus já escriturada neste arquivo
+  const herdado = doSpedPorCliente.get(`${r.oper}|${r.nome}`);
   if (herdado && participantes.has(herdado)) return herdado;
   // 2) código do Protheus existente no 0150 com o mesmo nome
-  const p = codPartProtheus(r.nome, r.relatorio?.filial || '01');
+  const p = codPartProtheus(r.nome, r.relatorio?.filial || '01', r.oper === 'E' ? 'SA2' : 'SA1');
   const cadastro = p ? participantes.get(p.codigo) : undefined;
   if (p && cadastro) {
     const a = nomeBase(cadastro.nome);
@@ -102,7 +109,7 @@ export function analisarInclusao(
 ): Analise {
   const mapaPart = new Map(participantes.map((p) => [p.codigo, p]));
   const doSpedPorCliente = new Map<string, string>();
-  for (const r of todos) if (r.oper === 'S' && r.modelo === '55' && r.sped?.codPart && r.relatorio) doSpedPorCliente.set(r.nome, r.sped.codPart);
+  for (const r of todos) if (r.modelo === '55' && r.sped?.codPart && r.relatorio) doSpedPorCliente.set(`${r.oper}|${r.nome}`, r.sped.codPart);
   const cnpj = cabecalho.cnpj.replace(/\D/g, '');
 
   const analise: Analise = { aptos: [], bloqueados: [] };
@@ -110,11 +117,13 @@ export function analisarInclusao(
     const bloquear = (motivo: string, faltaParticipante = false) => analise.bloqueados.push({ resultado: r, motivo, faltaParticipante });
     const rel = r.relatorio;
     if (r.categoria !== 'AUSENTE_SPED' || !rel) { bloquear('Não está na lista de ausentes no SPED.'); continue; }
-    if (r.oper !== 'S') { bloquear('Entrada: nesta etapa só entram saídas de emissão própria.'); continue; }
-    if (r.modelo !== '55' && r.modelo !== '65') { bloquear(`Modelo ${r.modelo}: só NF-e (55) e NFC-e (65).`); continue; }
-    if (r.chave.length !== 44 || r.chave.slice(6, 20) !== cnpj) { bloquear('A chave de acesso não é de emissão desta empresa.'); continue; }
+    const entrada = r.oper === 'E';
+    if (r.modelo !== '55' && !(r.modelo === '65' && !entrada)) { bloquear(entrada ? `Entrada modelo ${r.modelo}: só NF-e (55) emitida pela própria empresa.` : `Modelo ${r.modelo}: só NF-e (55) e NFC-e (65).`); continue; }
+    if (r.chave.length !== 44 || r.chave.slice(6, 20) !== cnpj) { bloquear(entrada ? 'Entrada de fornecedor (emissão de terceiros): precisa dos itens (C170) e do XML — incluir pelo Protheus.' : 'A chave de acesso não é de emissão desta empresa.'); continue; }
     if (r.chave.slice(20, 22) !== r.modelo || Number(r.chave.slice(25, 34)) !== Number(r.numero)) { bloquear('Modelo ou número não conferem com a chave de acesso.'); continue; }
-    if (!r.emissao || r.emissao < cabecalho.dtIni || r.emissao > cabecalho.dtFim) { bloquear('Emissão fora do período do SPED.'); continue; }
+    // saída: emitida no período; entrada: entrou no período (a emissão pode ser anterior)
+    const dtES = entrada ? rel.data : r.emissao;
+    if (!r.emissao || !dtES || dtES < cabecalho.dtIni || dtES > cabecalho.dtFim || r.emissao > dtES) { bloquear(entrada ? 'Data de entrada fora do período do SPED ou anterior à emissão.' : 'Emissão fora do período do SPED.'); continue; }
     if (rel.tipoNf && rel.tipoNf !== 'N') { bloquear(`Tipo "${rel.tipoNf}" (não é nota normal): incluir manualmente.`); continue; }
     if (rel.valorIncompleto) { bloquear('Há item com valor em branco no relatório.'); continue; }
 
@@ -123,7 +132,10 @@ export function analisarInclusao(
     let merc = 0, desc = 0, frt = 0, seg = 0, out = 0;
     for (const i of rel.itens) {
       const cst = i.cstIcms.padStart(2, '0');
-      if (!/^5\d{3}$/.test(i.cfop) || CFOP_BLOQUEADOS.has(i.cfop)) motivo ||= `CFOP ${i.cfop || '—'}: operação que exige outros registros (interestadual, DIFAL, ajuste) — incluir manualmente.`;
+      if (entrada) {
+        if (!CFOP_ENTRADA.has(i.cfop)) motivo ||= `CFOP ${i.cfop || '—'}: nas entradas só compra (1101, 1102, 2101, 2102) — incluir manualmente.`;
+        if (i.valorIcms > 0) motivo ||= 'Entrada com ICMS: o direito ao crédito é decisão contábil — incluir manualmente.';
+      } else if (!/^5\d{3}$/.test(i.cfop) || CFOP_BLOQUEADOS.has(i.cfop)) motivo ||= `CFOP ${i.cfop || '—'}: operação que exige outros registros (interestadual, DIFAL, ajuste) — incluir manualmente.`;
       if (!CST_ACEITOS.has(cst)) motivo ||= `CST ${cst}: exige valores que o relatório não traz (ex.: ICMS-ST).`;
       if (['40', '41', '50', '60'].includes(cst) && i.valorIcms > 0) motivo ||= `CST ${cst} com ICMS destacado no relatório.`;
       if (i.aliqIcms > 0 && Math.abs((i.baseIcms * i.aliqIcms) / 100 - i.valorIcms) > 0.05) motivo ||= 'ICMS do item não confere com base × alíquota.';
@@ -147,11 +159,11 @@ export function analisarInclusao(
     let codPart = '';
     if (r.modelo === '55') {
       codPart = escolhas[r.id] && mapaPart.has(escolhas[r.id]) ? escolhas[r.id] : resolverParticipante(r, mapaPart, doSpedPorCliente) ?? '';
-      if (!codPart) { bloquear('Cliente sem cadastro identificado no 0150 deste SPED: escolha o participante.', true); continue; }
+      if (!codPart) { bloquear(`${entrada ? 'Fornecedor' : 'Cliente'} sem cadastro identificado no 0150 deste SPED: escolha o participante.`, true); continue; }
     }
     const analitico = [...grupos.values()].map((g) => ({ ...g, vlOpr: reais(g.vlOpr), vlBc: reais(g.vlBc), vlIcms: reais(g.vlIcms), vlRedBc: reais(g.vlRedBc) }));
     analise.aptos.push({
-      id: r.id, numero: r.numero, serie: r.serie, modelo: r.modelo, chave: r.chave, emissao: r.emissao, nome: r.nome, codPart, analitico,
+      id: r.id, oper: r.oper, dtES, numero: r.numero, serie: r.serie, modelo: r.modelo, chave: r.chave, emissao: r.emissao, nome: r.nome, codPart, analitico,
       vlMerc: reais(merc), vlDesc: reais(desc), vlFrt: reais(frt), vlSeg: reais(seg), vlOutDa: reais(out), vlDoc: reais(merc - desc + frt + seg + out),
       vlBc: reais(analitico.reduce((s, a) => s + centavos(a.vlBc), 0)),
       vlIcms: reais(analitico.reduce((s, a) => s + centavos(a.vlIcms), 0)),
@@ -193,10 +205,11 @@ export function gerarSpedCorrigido(textoOriginal: string, docs: DocInclusao[], o
   };
 
   // modelo de preenchimento: campos fixos como o próprio arquivo escreve as saídas daquele modelo
-  const convencao = (mod: string, indice: number, padrao: string) => {
+  const convencao = (tipo: string, indice: number, padrao: string) => {
+    const [indOper, mod] = tipo.split('|');
     const conta = new Map<string, number>();
     for (const l of linhas) {
-      if (!l.startsWith('|C100|1|0|')) continue;
+      if (!l.startsWith(`|C100|${indOper}|0|`)) continue;
       const c = l.split('|');
       if (c[5] === mod && c[6] === '00') conta.set(c[indice], (conta.get(c[indice]) ?? 0) + 1);
     }
@@ -205,10 +218,11 @@ export function gerarSpedCorrigido(textoOriginal: string, docs: DocInclusao[], o
   const indPgto: Record<string, string> = {};
   const indFrt: Record<string, string> = {};
   const larguraSerie: Record<string, number> = {};
-  for (const mod of new Set(docs.map((d) => d.modelo))) {
-    indPgto[mod] = convencao(mod, 13, '2');
-    indFrt[mod] = convencao(mod, 17, '9');
-    larguraSerie[mod] = convencao(mod, 7, '001').length || 3;
+  const tipoDe = (d: DocInclusao) => `${d.oper === 'E' ? '0' : '1'}|${d.modelo}`;
+  for (const t of new Set(docs.map(tipoDe))) {
+    indPgto[t] = convencao(t, 13, '2');
+    indFrt[t] = convencao(t, 17, '9');
+    larguraSerie[t] = convencao(t, 7, '001').length || 3;
   }
 
   const chavesExistentes = new Set(linhas.filter((l) => l.startsWith('|C100|')).map((l) => l.split('|')[9]));
@@ -217,10 +231,10 @@ export function gerarSpedCorrigido(textoOriginal: string, docs: DocInclusao[], o
     if (chavesExistentes.has(d.chave)) throw new Error(`A nota ${d.numero} já está no arquivo (chave repetida).`);
     chavesExistentes.add(d.chave);
     const nfce = d.modelo === '65';
-    const data = ddmmaaaa(d.emissao);
+    const t = tipoDe(d);
     const c100 = [
-      'C100', '1', '0', d.codPart, d.modelo, '00', String(Number(d.serie)).padStart(larguraSerie[d.modelo], '0'), String(Number(d.numero)), d.chave, data, data,
-      fmtSped(d.vlDoc), indPgto[d.modelo], fmtSped(d.vlDesc), '0', fmtSped(d.vlMerc), indFrt[d.modelo], fmtSped(d.vlFrt), fmtSped(d.vlSeg), fmtSped(d.vlOutDa), fmtSped(d.vlBc), fmtSped(d.vlIcms),
+      'C100', d.oper === 'E' ? '0' : '1', '0', d.codPart, d.modelo, '00', String(Number(d.serie)).padStart(larguraSerie[t], '0'), String(Number(d.numero)), d.chave, ddmmaaaa(d.emissao), ddmmaaaa(d.dtES),
+      fmtSped(d.vlDoc), indPgto[t], fmtSped(d.vlDesc), '0', fmtSped(d.vlMerc), indFrt[t], fmtSped(d.vlFrt), fmtSped(d.vlSeg), fmtSped(d.vlOutDa), fmtSped(d.vlBc), fmtSped(d.vlIcms),
       // NFC-e não informa ST, IPI, PIS nem COFINS; NF-e própria leva ST e IPI zerados
       ...(nfce ? ['', '', '', '', '', '', ''] : ['0', '0', '0', '', '', '', '']),
     ];
@@ -251,7 +265,8 @@ export function gerarSpedCorrigido(textoOriginal: string, docs: DocInclusao[], o
   // apuração do ICMS próprio
   const apuracao: LinhaApuracao[] = [];
   const iE110 = indiceDe('|E110|');
-  const debitoNovo = docs.reduce((s, d) => s + centavos(d.vlIcms), 0);
+  // só as saídas alteram a apuração; entradas com ICMS não são aceitas aqui
+  const debitoNovo = docs.filter((d) => d.oper === 'S').reduce((s, d) => s + centavos(d.vlIcms), 0);
   if (iE110 < 0) {
     if (debitoNovo > 0) throw new Error('O arquivo não tem E110: não é possível atualizar a apuração.');
   } else {
