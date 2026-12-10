@@ -32,6 +32,12 @@ const SECOES: Secao[] = [
     descricao: 'Cruza os dados já validados de Entradas e Saídas e monta o Livro de Apuração do ICMS automaticamente.',
   },
   {
+    href: '/dashboard/analise-fiscal/conciliacao',
+    emoji: '🔎',
+    titulo: 'Conciliação SPED × Protheus',
+    descricao: 'Confronta o SPED Fiscal com os relatórios de entradas e saídas: documentos não escriturados e divergências.',
+  },
+  {
     href: '/dashboard/analise-fiscal/relatorios',
     emoji: '📋',
     titulo: 'Relatórios / Exportações',
